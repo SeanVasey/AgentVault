@@ -58,6 +58,9 @@ import {
   titleFallbackFromPath,
 } from "../lib/skill-import";
 import { artifactPath, kindLabel, slugify } from "../lib/types";
+import { exportSkillZip, portableBank } from "../lib/skill-export";
+import { localVault } from "../lib/local-vault";
+import { briefDraft, handoff } from "../lib/brief";
 
 type View = "dashboard" | "library" | "favorites" | "collections";
 type EditorMode = "write" | "preview";
@@ -65,6 +68,7 @@ type SortMode = "featured" | "recent" | "name";
 
 type AgentVaultProps = {
   initialArtifacts: Artifact[];
+  localOnly?: boolean;
 };
 
 type ImportReport = {
@@ -152,7 +156,6 @@ Define the exact structure and evidence expected in the final response.`,
     content: `---
 name: untitled-skill
 description: Explain the trigger conditions and capability this skill adds.
-allowed-tools: Read, Glob, Grep
 ---
 
 # Untitled Skill
@@ -181,7 +184,7 @@ List the checks that must pass before completion.
 
 State when the agent should ask, abstain, or escalate.`,
     tags: ["skill", "custom"],
-    targets: ["Claude Code", "Agent Skills"],
+    targets: ["ChatGPT", "Claude Code", "Codex", "Agent Skills"],
     status: "draft",
     version: "0.1.0",
     favorite: false,
@@ -254,10 +257,10 @@ const collectionSpecs: Array<{
   },
   {
     name: "Music & Multimedia",
-    note: "Creative direction, production briefs, research, and campaign planning.",
+    note: "Creative direction, sound design, plugin checks, mix translation and stem delivery.",
     icon: Zap,
     tone: "violet",
-    slugs: ["audio-creative-director", "audio-brief-to-production-spec", "research-synthesist", "source-grounded-research"],
+    slugs: ["audio-creative-director", "audio-brief-to-production-spec", "sound-design-recipe", "sample-library-qa", "plugin-compatibility", "mix-translation-check", "stem-delivery", "multimedia-cue-sheet"],
   },
   {
     name: "Research & Strategy",
@@ -375,7 +378,7 @@ function validateArtifact(artifact: Artifact) {
     tone: artifact.description.length >= 40 ? "pass" : "warn",
     text: artifact.description.length >= 40 ? "Activation description is specific" : "Strengthen the activation description",
   });
-  const frontmatterName = artifact.content.match(/^name:\s*(.+)$/m)?.[1]?.trim();
+  const frontmatterName = markdownMetadata(artifact.content).name;
   findings.push({
     tone: !frontmatterName || frontmatterName === artifact.slug ? "pass" : "warn",
     text: !frontmatterName || frontmatterName === artifact.slug ? "Name and path are aligned" : "Frontmatter name differs from slug",
@@ -482,8 +485,8 @@ function crc32(bytes: Uint8Array) {
 
 function createZip(files: { name: string; content: string }[]) {
   const encoder = new TextEncoder();
-  const chunks: Uint8Array[] = [];
-  const central: Uint8Array[] = [];
+  const chunks: Uint8Array<ArrayBuffer>[] = [];
+  const central: Uint8Array<ArrayBuffer>[] = [];
   let offset = 0;
   const write16 = (view: DataView, at: number, value: number) => view.setUint16(at, value, true);
   const write32 = (view: DataView, at: number, value: number) => view.setUint32(at, value, true);
@@ -562,7 +565,7 @@ function ArtifactCard({
       <button className="artifact-open" onClick={onOpen} aria-label={`Open ${artifact.title}`}>
         <span className="artifact-icon"><Icon size={20} strokeWidth={1.8} /></span>
         <span className="artifact-copy">
-          <span className="artifact-type">{kindLabel[artifact.kind]} · {artifact.category}</span>
+          <span className="artifact-type">{artifact.status !== "ready" && artifact.status + " · "}{kindLabel[artifact.kind]} · {artifact.category}</span>
           <strong>{artifact.title}</strong>
           <span className="artifact-description">{artifact.description}</span>
         </span>
@@ -577,7 +580,11 @@ function ArtifactCard({
   );
 }
 
-export default function AgentVault({ initialArtifacts }: AgentVaultProps) {
+export default function AgentVault({ initialArtifacts, localOnly = false }: AgentVaultProps) {
+  const request = useCallback((options?: RequestInit) => localOnly
+    ? localVault(initialArtifacts, options)
+    : fetch("/api/artifacts", options), [localOnly, initialArtifacts]);
+  const [task, setTask] = useState("");
   const [artifacts, setArtifacts] = useState(initialArtifacts);
   const [view, setView] = useState<View>("dashboard");
   const [kindFilter, setKindFilter] = useState<"all" | ArtifactKind>("all");
@@ -607,7 +614,8 @@ export default function AgentVault({ initialArtifacts }: AgentVaultProps) {
   }, []);
 
   useEffect(() => {
-    const stored = window.localStorage.getItem("agent-vault-theme");
+    let stored;
+    try { stored = window.localStorage.getItem("agent-vault-theme"); } catch { return; }
     if (stored === "light") {
       window.requestAnimationFrame(() => setTheme("light"));
     }
@@ -615,11 +623,12 @@ export default function AgentVault({ initialArtifacts }: AgentVaultProps) {
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
-    window.localStorage.setItem("agent-vault-theme", theme);
+    try { window.localStorage.setItem("agent-vault-theme", theme); } catch { /* optional */ }
   }, [theme]);
 
   useEffect(() => {
-    fetch("/api/artifacts")
+    let active = true;
+    request()
       .then(async (response) => {
         if (!response.ok) {
           const detail = await response.text();
@@ -628,13 +637,15 @@ export default function AgentVault({ initialArtifacts }: AgentVaultProps) {
         return response.json() as Promise<{ artifacts: Artifact[] }>;
       })
       .then((data) => {
+        if (!active) return;
         setArtifacts(data.artifacts);
         setSyncStatus("synced");
       })
       .catch(() => {
-        setSyncStatus("offline");
+        if (active) setSyncStatus("offline");
       });
-  }, []);
+    return () => { active = false; };
+  }, [request]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -676,7 +687,7 @@ export default function AgentVault({ initialArtifacts }: AgentVaultProps) {
       if (view === "favorites" && !artifact.favorite) return false;
       if (kindFilter !== "all" && artifact.kind !== kindFilter) return false;
       if (!needle) return true;
-      return [artifact.title, artifact.description, artifact.category, ...artifact.tags, ...artifact.targets]
+      return [artifact.title, artifact.description, artifact.category, artifact.status, artifact.source, ...artifact.tags, ...artifact.targets]
         .join(" ")
         .toLowerCase()
         .includes(needle);
@@ -690,6 +701,7 @@ export default function AgentVault({ initialArtifacts }: AgentVaultProps) {
   }, [artifacts, kindFilter, search, sortMode, view]);
 
   const openNew = (kind: ArtifactKind) => {
+    setTask("");
     const now = new Date().toISOString();
     setEditor({ ...templates[kind], id: makeId("draft"), createdAt: now, updatedAt: now });
     setIsNew(true);
@@ -705,6 +717,7 @@ export default function AgentVault({ initialArtifacts }: AgentVaultProps) {
   };
 
   const openEditor = (artifact: Artifact) => {
+    setTask("");
     const editable = { ...artifact, tags: [...artifact.tags], targets: [...artifact.targets] };
     setEditor(editable);
     setIsNew(false);
@@ -712,14 +725,44 @@ export default function AgentVault({ initialArtifacts }: AgentVaultProps) {
     setEditorMode("write");
   };
 
-  const saveArtifact = async () => {
+  const openBrief = useCallback((hash = "") => {
+    setTask("");
+    setEditor(briefDraft(hash, artifacts.map(item => item.slug)));
+    setIsNew(true);
+    setEditorBaseline(null);
+    setEditorMode("write");
+  }, [artifacts]);
+
+  useEffect(() => {
+    if (syncStatus === "loading" || editor || showImport || showCommand) return;
+    const receive = () => {
+      if (!/^#brief(?:=|$)/.test(location.hash)) return;
+      const hash = location.hash;
+      history.replaceState(null, "", location.pathname + location.search);
+      openBrief(hash);
+    };
+    const frame = requestAnimationFrame(receive);
+    window.addEventListener("hashchange", receive);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("hashchange", receive);
+    };
+  }, [openBrief, syncStatus, editor, showImport, showCommand]);
+
+  const saveArtifact = async (review?: "draft" | "ready") => {
     if (!editor) return;
+    const changed = editorBaseline !== editorFingerprint(editor);
+    const revision = {
+      ...editor,
+      status: review ?? (changed ? "draft" : editor.status),
+      source: changed && editor.source === "built-in" ? "created" : editor.source,
+    };
     setSaving(true);
     try {
-      const response = await fetch("/api/artifacts", {
+      const response = await request({
         method: isNew ? "POST" : "PUT",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(editor),
+        body: JSON.stringify(revision),
       });
       const data = await response.json() as { artifact?: Artifact; error?: string };
       if (!response.ok || !data.artifact) throw new Error(data.error || "Save failed");
@@ -730,7 +773,7 @@ export default function AgentVault({ initialArtifacts }: AgentVaultProps) {
       setEditorBaseline(editorFingerprint(data.artifact));
       setIsNew(false);
       setSyncStatus("synced");
-      notify("Saved to your library");
+      notify(data.artifact.status === "ready" ? "Reviewed version ready" : "Saved as a draft");
     } catch (error) {
       notify(error instanceof Error ? error.message : "Unable to save");
     } finally {
@@ -742,7 +785,7 @@ export default function AgentVault({ initialArtifacts }: AgentVaultProps) {
     const updated = { ...artifact, favorite: !artifact.favorite };
     setArtifacts((current) => current.map((item) => item.id === artifact.id ? updated : item));
     try {
-      const response = await fetch("/api/artifacts", {
+      const response = await request({
         method: "PATCH",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ id: updated.id, favorite: updated.favorite }),
@@ -757,7 +800,7 @@ export default function AgentVault({ initialArtifacts }: AgentVaultProps) {
   const deleteArtifact = async () => {
     if (!editor || !window.confirm(`Remove “${editor.title}” from the library?`)) return;
     try {
-      const response = await fetch("/api/artifacts", {
+      const response = await request({
         method: "DELETE",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ id: editor.id }),
@@ -780,6 +823,7 @@ export default function AgentVault({ initialArtifacts }: AgentVaultProps) {
       id: makeId("draft"),
       title: `${editor.title} Copy`,
       slug: `${editor.slug}-copy`,
+      status: "draft",
       exportPath: "",
       source: "created",
       favorite: false,
@@ -799,11 +843,11 @@ export default function AgentVault({ initialArtifacts }: AgentVaultProps) {
 
   const exportPack = (subset?: Artifact[]) => {
     const included = (subset ?? artifacts).filter(
-      (artifact) => artifact.status !== "archived"
+      (artifact) => artifact.status === "ready"
         && artifact.targets.some((target) => target === "Claude Code" || target === "Universal"),
     );
     if (!included.length) {
-      notify("No Claude-compatible artifacts are selected");
+      notify("No reviewed Claude-compatible artifacts are selected");
       return;
     }
     const usedPaths = new Set<string>();
@@ -959,7 +1003,7 @@ export default function AgentVault({ initialArtifacts }: AgentVaultProps) {
           updatedAt: now,
         };
         try {
-          const response = await fetch("/api/artifacts", {
+          const response = await request({
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify(draft),
@@ -1006,6 +1050,8 @@ export default function AgentVault({ initialArtifacts }: AgentVaultProps) {
     editor && (editorBaseline === null || editorFingerprint(editor) !== editorBaseline),
   );
   const overlayOpen = Boolean(editor || showImport || showCommand);
+  const ready = editor?.status === "ready" && !isEditorDirty;
+  const drafts = artifacts.filter(item => item.status === "draft").length;
 
   const requestCloseEditor = () => {
     if (isEditorDirty && !window.confirm("Discard the unsaved changes to this artifact?")) return;
@@ -1030,7 +1076,7 @@ export default function AgentVault({ initialArtifacts }: AgentVaultProps) {
 
         <button className="new-button" onClick={() => openNew("agent")}>
           <span><Plus size={18} /></span>
-          New artifact
+          New agent
         </button>
 
         <nav className="main-nav" aria-label="Main navigation">
@@ -1074,7 +1120,7 @@ export default function AgentVault({ initialArtifacts }: AgentVaultProps) {
         <div className="sidebar-bottom">
           <div className="sync-state">
             <span className={syncStatus} />
-            <div><strong>{syncStatus === "synced" ? "Library synced" : syncStatus === "loading" ? "Connecting" : "Local seed view"}</strong><small>{counts.all} artifacts indexed</small></div>
+            <div><strong>{syncStatus === "synced" ? localOnly ? "Saved on this device" : "Library synced" : syncStatus === "loading" ? "Opening library" : "Storage unavailable"}</strong><small>{counts.all} artifacts indexed</small></div>
           </div>
           <button className="sidebar-settings" onClick={() => notify("Workspace preferences are available from the theme control above")}><Settings2 size={17} /> Preferences</button>
         </div>
@@ -1093,28 +1139,29 @@ export default function AgentVault({ initialArtifacts }: AgentVaultProps) {
               {theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}
             </button>
             <button className="secondary-button glass-control desktop-action" onClick={openImport}><Import size={17} /> Import</button>
-            <button className="primary-button" onClick={() => openNew("agent")}><Plus size={17} /> Create</button>
+            <button className="primary-button" onClick={() => openNew("skill")}><Plus size={17} /> New skill</button>
           </div>
         </header>
 
         <div className="workspace-scroll">
+          {syncStatus === "offline" && <p className="vault-notice" role="alert">Storage unavailable. Showing starter content only. Export your work before closing.</p>}
           {view === "dashboard" && (
             <>
               <section className="hero-grid">
                 <div className="hero-copy">
-                  <p className="eyebrow"><Sparkles size={15} /> Agentic intelligence, organized</p>
+                  <p className="eyebrow"><Sparkles size={15} /> {localOnly ? "Local vault · This device only" : "Agent Vault"}</p>
                   <h1><span className="hero-primary">Build better</span><br /><span className="hero-secondary">agents<span className="hero-period">.</span></span></h1>
-                  <p className="hero-lede">Create, refine, validate, and package the Markdown that makes your AI workflows genuinely capable.</p>
+                  <p className="hero-lede">Pick a skill, add your task, and copy the prompt to ChatGPT or your coding agent. Export a ZIP to take it with you.</p>
                   <div className="hero-actions">
-                    <button className="primary-button large" onClick={() => openNew("skill")}><WandSparkles size={18} /> Create a skill</button>
-                    <button className="secondary-button glass-control large" onClick={() => { setView("library"); setKindFilter("all"); }}><LibraryBig size={18} /> Explore library</button>
+                    <button className="primary-button large" onClick={() => { setView("library"); setKindFilter("skill"); setSearch(""); }}><LibraryBig size={18} /> Browse skills</button>
+                    <button className="secondary-button glass-control large" onClick={() => openBrief()}><Zap size={18} /> Brief to skill</button>
                   </div>
                 </div>
 
                 <div className="hero-visual glass-card">
                   <div className="hero-visual-head">
-                    <span><span className="live-dot" /> CLAUDE CODE PACK</span>
-                    <span className="mini-pill"><Check size={12} /> Ready</span>
+                    <span><span className="live-dot" /> AGENT VAULT</span>
+                    <span className="mini-pill"><Check size={12} /> {artifacts.filter(item => item.status === "ready").length} ready</span>
                   </div>
                   <div className="agent-map">
                     <div className="map-orbit orbit-one" />
@@ -1124,7 +1171,7 @@ export default function AgentVault({ initialArtifacts }: AgentVaultProps) {
                     <div className="map-node map-skill two"><ShieldCheck size={16} /><span>VERIFY</span></div>
                     <div className="map-node map-skill three"><Code2 size={16} /><span>BUILD</span></div>
                   </div>
-                  <div className="pack-path"><FolderArchive size={15} /><span>.claude / agents / skills</span><strong>{counts.all} files</strong></div>
+                  <div className="pack-path"><FolderArchive size={15} /><span>SKILL.md · AGENTS.md</span><strong>{counts.all} files</strong></div>
                 </div>
               </section>
 
@@ -1132,7 +1179,7 @@ export default function AgentVault({ initialArtifacts }: AgentVaultProps) {
                 <div><span className="stat-icon agent"><Braces size={19} /></span><p><strong>{counts.agent}</strong><span>Agents</span></p></div>
                 <div><span className="stat-icon skill"><WandSparkles size={19} /></span><p><strong>{counts.skill}</strong><span>Skills</span></p></div>
                 <div><span className="stat-icon instruction"><FileCode2 size={19} /></span><p><strong>{counts.instruction}</strong><span>Instructions</span></p></div>
-                <div className="health-stat"><span className="stat-icon healthy"><ShieldCheck size={19} /></span><p><strong>96%</strong><span>Validation health</span></p><div className="health-bar"><i /></div></div>
+                <div className="health-stat"><span className="stat-icon healthy"><ShieldCheck size={19} /></span><p><strong>{drafts}</strong><span>Awaiting review</span></p></div>
               </section>
 
               <section className="section-block">
@@ -1204,7 +1251,14 @@ export default function AgentVault({ initialArtifacts }: AgentVaultProps) {
             <section className="collections-view">
               <div className="library-heading">
                 <div><p className="eyebrow">Deployable combinations</p><h1>Collections</h1><p>Curated groups for common agentic workflows and export targets.</p></div>
-                <button className="primary-button" onClick={() => exportPack()}><PackageOpen size={17} /> Export complete pack</button>
+                <button className="primary-button" onClick={() => {
+                  try {
+                    const skills = artifacts.filter(item => item.kind === "skill" && item.status === "ready");
+                    const bytes = portableBank(skills);
+                    downloadBlob(new Blob([new Uint8Array(bytes)], { type: "application/zip" }), "reviewed-skills.zip");
+                    notify(skills.length + " reviewed skills exported");
+                  } catch (error) { notify(error instanceof Error ? error.message : "Export failed"); }
+                }}><PackageOpen size={17} /> All ready skills · ZIP</button>
               </div>
               <div className="collection-grid">
                 {collectionSpecs.map((collection) => {
@@ -1230,8 +1284,12 @@ export default function AgentVault({ initialArtifacts }: AgentVaultProps) {
               <div className="editor-actions">
                 <span className="save-state"><span className={saving ? "saving" : "saved"} /> {saving ? "Saving…" : isEditorDirty ? "Unsaved changes" : "Saved"}</span>
                 <button className="icon-button" onClick={duplicateArtifact} aria-label="Duplicate artifact"><Copy size={17} /></button>
-                <button className="secondary-button compact-button" onClick={() => exportArtifact(editor)}><Download size={16} /> Export</button>
-                <button className="primary-button compact-button" onClick={saveArtifact} disabled={saving}><Save size={16} /> {saving ? "Saving" : "Save version"}</button>
+                {isEditorDirty ? <button className="primary-button compact-button" onClick={() => saveArtifact()} disabled={saving}><Save size={16} /> {saving ? "Saving" : "Save draft"}</button>
+                  : <button className="primary-button compact-button" disabled={saving} onClick={() => {
+                    const panel = document.querySelector(".action-panel");
+                    panel?.scrollIntoView({ block: "center" });
+                    panel?.querySelector<HTMLElement>("textarea, button")?.focus({ preventScroll: true });
+                  }}><Zap size={16} /> {ready ? "Use" : "Review"}</button>}
                 <button className="icon-button close-editor" onClick={requestCloseEditor} aria-label="Close editor"><X size={20} /></button>
               </div>
             </header>
@@ -1255,6 +1313,34 @@ export default function AgentVault({ initialArtifacts }: AgentVaultProps) {
               </section>
 
               <aside className="editor-inspector">
+                <div className="inspector-section action-panel">
+                  <p className="inspector-title"><Zap size={16} /> {ready ? "Use this " + kindLabel[editor.kind].toLowerCase() : "Review before use"}</p>
+                  <small>{editor.source === "built-in" ? "Vault original" : editor.source === "imported" ? "External · verify source" : "Custom"} · v{editor.version}{isEditorDirty ? " · unsaved" : " · " + editor.status}</small>
+                  {ready ? <>
+                    <textarea key={editor.id} aria-label="Your task" placeholder="What do you want the agent to do?" value={task} onChange={event => setTask(event.target.value)} rows={3} />
+                    <button className="primary-button compact-button" disabled={!task.trim()} onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(handoff(editor, task));
+                        notify("Prompt copied. Paste it into your agent.");
+                      } catch { notify("Clipboard unavailable. Allow clipboard access or export Markdown."); }
+                    }}><Copy size={16} /> Copy task prompt</button>
+                    {editor.kind === "skill" && <button className="secondary-button compact-button" onClick={() => {
+                      try {
+                        const zip = exportSkillZip(editor);
+                        downloadBlob(zip.blob, zip.fileName);
+                        notify("Portable skill exported");
+                      } catch (error) { notify(error instanceof Error ? error.message : "Export failed"); }
+                    }}><PackageOpen size={16} /> Portable ZIP</button>}
+                    <small>Paste into ChatGPT or another agent. No tools run here.{editor.kind === "skill" && " ZIP contains name, description and Markdown body only."}</small>
+                    <button className="text-button" onClick={() => saveArtifact("draft")}>Return to draft</button>
+                  </> : <>
+                    <small>Check the source, instructions and permissions. Drafts stay out of packs and prompts. Approval does not run or install anything.</small>
+                    <button className="secondary-button compact-button" onClick={() => {
+                      if (window.confirm("I reviewed this version and approve it for prompts and compatible packs.")) void saveArtifact("ready");
+                    }}><ShieldCheck size={16} /> Approve version</button>
+                  </>}
+                  <button className="text-button" onClick={() => exportArtifact(editor)}><Download size={15} /> Raw Markdown</button>
+                </div>
                 <div className="inspector-section">
                   <p className="inspector-title"><ShieldCheck size={16} /> Validation</p>
                   <div className="validation-score"><strong>{editorFindings.filter((finding) => finding.tone === "pass").length}/{editorFindings.length}</strong><span>Claude-ready checks</span><div><i style={{ width: `${(editorFindings.filter((finding) => finding.tone === "pass").length / editorFindings.length) * 100}%` }} /></div></div>
@@ -1276,7 +1362,7 @@ export default function AgentVault({ initialArtifacts }: AgentVaultProps) {
                 </div>
                 <div className="inspector-section">
                   <p className="inspector-title"><Blocks size={16} /> Compatibility</p>
-                  <div className="target-list">{["Claude Code", "Codex", "Universal", "Agent Skills"].map((target) => <label key={target}><input type="checkbox" checked={editor.targets.includes(target)} onChange={() => setEditor({ ...editor, targets: editor.targets.includes(target) ? editor.targets.filter((item) => item !== target) : [...editor.targets, target] })} /><span><Check size={12} /></span>{target}</label>)}</div>
+                  <div className="target-list">{["ChatGPT", "Claude Code", "Codex", "Universal", "Agent Skills"].map((target) => <label key={target}><input type="checkbox" checked={editor.targets.includes(target)} onChange={() => setEditor({ ...editor, targets: editor.targets.includes(target) ? editor.targets.filter((item) => item !== target) : [...editor.targets, target] })} /><span><Check size={12} /></span>{target}</label>)}</div>
                 </div>
                 {!isNew && <button className="delete-button" onClick={deleteArtifact}><Trash2 size={15} /> Remove from library</button>}
               </aside>

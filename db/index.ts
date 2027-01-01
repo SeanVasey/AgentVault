@@ -25,7 +25,7 @@ async function getBindings() {
     );
   }
 
-  return bindings;
+  return { DB: bindings.DB };
 }
 
 export async function getD1Binding() {

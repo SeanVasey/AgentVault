@@ -39,7 +39,7 @@ Open the local URL printed by Vite, normally `http://localhost:5173`.
 
 The local Cloudflare Vite runtime supplies a project-local D1 database. On the first request to `/api/artifacts`, the app creates its tables and loads the curated records from `lib/seed-artifacts.ts` if the database is empty.
 
-Inter and Manrope are loaded from Google Fonts by `app/globals.css`; an offline environment uses the declared system-font fallbacks.
+The app uses system font fallbacks without external font requests.
 
 ## Validation
 
@@ -72,7 +72,9 @@ The convenience commands `npm run install:ci` and `npm run build` use Linux-spec
 
 ## Data and Persistence
 
-The browser receives the 20-document bundled seed library immediately, then synchronizes with `/api/artifacts`. Successful create, edit, favorite, delete, and import operations persist to the D1 database through that API. Editing `lib/seed-artifacts.ts` changes newly initialized databases but does not overwrite an existing populated D1 database.
+The Worker edition loads a 42-document starter library and synchronizes with `/api/artifacts`. Editing the seed never overwrites an existing populated D1 database.
+
+The Vercel PWA uses `app/main.tsx`, `vite.pwa.config.ts`, and `lib/local-vault.ts` instead. Test both builds with `npm test`. Do not route public Vercel traffic to the shared D1 API. The offline worker caches only public static assets. Never import third-party banks wholesale or treat a draft as approved. See `library/README.md`.
 
 The theme preference is the only value stored in browser `localStorage`. Library content is not stored in `localStorage`.
 

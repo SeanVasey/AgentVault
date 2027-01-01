@@ -6,11 +6,14 @@
     "node": ">=22.13.0"
   },
   "scripts": {
+    "dev:pwa": "vite --config vite.pwa.config.ts",
+    "build:pwa": "vite build --config vite.pwa.config.ts",
+    "test:skills": "node --experimental-strip-types --test tests/*.test.ts",
     "install:ci": "bash scripts/install-ci.sh",
     "dev": "WRANGLER_LOG_PATH=.wrangler/wrangler.log vite",
     "build": "bash scripts/build-verified.sh",
     "start": "WRANGLER_LOG_PATH=.wrangler/wrangler.log vinext start",
-    "test": "npm run build && node --test tests/rendered-html.test.mjs && node --experimental-strip-types --test tests/skill-import.test.ts",
+    "test": "npm run test:skills && npm run build:pwa && npm run build && node --test tests/rendered-html.test.mjs",
     "validate:artifact": "bash scripts/validate-artifact.sh",
     "lint": "bash scripts/sites-env.sh -- eslint . --ignore-pattern dist --ignore-pattern .next",
     "db:generate": "bash scripts/sites-env.sh -- drizzle-kit generate"
@@ -25,6 +28,7 @@
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "1.51.2",
+    "@cloudflare/workers-types": "5.20260804.1",
     "@tailwindcss/postcss": "4.3.3",
     "@types/node": "22.20.1",
     "@types/react": "19.2.18",
