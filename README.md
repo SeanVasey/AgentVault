@@ -1,5 +1,36 @@
 # Agent Vault
 
+## Portable app · Vercel and iPhone
+
+Run `npm ci`, then `npm run dev:pwa`. Build with `npm run build:pwa` and
+serve `dist-pwa/` at the origin root over HTTPS. Vercel uses [vercel.json](vercel.json).
+Open the site once online. On iPhone, use Safari → Share → Add to Home Screen
+and enable Open as Web App. This is a standalone PWA, not an App Store binary.
+
+- **Browse skills → Use:** add a task, copy the prompt, and paste it into your agent.
+  ChatGPT is a prompt target, not an account integration. These are original
+  workflows, not OpenAI tools, grants, or installed native skills.
+- **Brief to skill:** open a draft manually or link to
+  `/#brief=Check%20precedence&title=Instruction%20audit&source=https%3A%2F%2Fexample.org&check=Test%20nested%20paths`.
+  URL-encode each value. Use public information only: URL fragments can persist
+  in browser history or shared messages. Opening a link never saves or approves it.
+- **Approval:** inspect the source, test the instructions and approve the current
+  version to enable prompts or ZIPs. Saving an edit as a draft removes that approval.
+  Raw Markdown is available for review. Agent Vault never executes skill code.
+- **Portability:** download `/agentvault-skills.zip` for the original 34 workflows;
+  Collections → All ready skills exports your reviewed copies. ZIPs contain one
+  `<slug>/SKILL.md` per skill, without host permissions, sidecars or account data.
+  Reimports are new drafts, not a restore of metadata or favorites.
+- **Storage:** each browser profile and installed app can have a separate library.
+  It is not encrypted by Agent Vault, backed up, or synced. Export important
+  files before clearing browser data, switching devices or changing domains.
+  The offline cache stores static assets only. The PWA has no shared writable API.
+
+See [bank policy and recovery](library/README.md). The original Worker/D1
+deployment below remains separate; protect its shared API with access controls.
+
+## Cloudflare / Sites edition
+
 Agent Vault is a central repository for saving, editing, and organizing agents and skills. It is a full-stack React 19 application for creating, editing, organizing, importing, validating, and exporting Markdown agent documents, skill definitions, and repository instructions — optimized for Claude Code conventions while retaining compatibility labels for Codex and general-purpose LLM agents.
 
 The application uses:

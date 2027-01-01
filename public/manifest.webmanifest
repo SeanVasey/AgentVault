@@ -1,0 +1,18 @@
+{
+  "id": "/",
+  "name": "Agent Vault",
+  "short_name": "Agent Vault",
+  "description": "A local workspace for skills, agents, and repository instructions.",
+  "lang": "en",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0d0d12",
+  "theme_color": "#0d0d12",
+  "categories": ["productivity", "utilities"],
+  "icons": [
+    { "src": "/vault-192.png", "type": "image/png", "sizes": "192x192", "purpose": "any" },
+    { "src": "/vault-512.png", "type": "image/png", "sizes": "512x512", "purpose": "any" },
+    { "src": "/vault-512.png", "type": "image/png", "sizes": "512x512", "purpose": "maskable" }
+  ]
+}
